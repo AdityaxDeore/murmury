@@ -24,8 +24,19 @@ def _cell(value: object) -> str:
     if isinstance(value, bytes):
         return f"<blob {len(value)} bytes>"
     if isinstance(value, float):
-        return f"{value:,.4f}".rstrip("0").rstrip(".") if abs(value) < 10 else f"{value:,.0f}"
-    return str(value).replace("\n", " ")
+        # Keep the value intact (1200.5 must not become "1,200"): group the
+        # integer part, keep up to 4 decimals, drop trailing zeros.
+        text = f"{value:,.4f}"
+        if "." in text:
+            text = text.rstrip("0").rstrip(".")
+        return "0" if text in ("-0", "") else text
+    # One row per line, " | " between cells: keep cell text from forging
+    # extra rows or columns.
+    return str(value).replace("\r", " ").replace("\n", " ").replace("|", "/")
+
+
+def _column(name: str) -> str:
+    return name.replace("\r", " ").replace("\n", " ").replace("|", "/")
 
 
 class SqliteConnector:
@@ -48,7 +59,16 @@ class SqliteConnector:
         if not path.is_file():
             return [Source(label, "connector", "", warning=f"database file not found: {path.name}")]
         try:
-            connection = sqlite3.connect(f"file:{quote(str(path))}?mode=ro", uri=True)
+            connection = sqlite3.connect(f"file:{quote(str(path))}?mode=ro", uri=True, timeout=5)
+            # A runaway query (e.g. an accidental cross join) must not hang
+            # the call: abort it after a bounded number of VM steps.
+            steps = [0]
+
+            def _guard() -> int:
+                steps[0] += 1
+                return 1 if steps[0] > 2000 else 0
+
+            connection.set_progress_handler(_guard, 10000)
             try:
                 cursor = connection.execute(query)
                 if cursor.description is None:
@@ -61,7 +81,7 @@ class SqliteConnector:
             return [Source(label, "connector", "", warning=f"query failed: {error}")]
         cut = len(rows) > ROW_LIMIT
         rows = rows[:ROW_LIMIT]
-        lines = [" | ".join(columns)]
+        lines = [" | ".join(_column(column) for column in columns)]
         lines += [" | ".join(_cell(value) for value in row) for row in rows]
         warning = f"showing the first {ROW_LIMIT} rows; the query returned more" if cut else None
         return [Source(label, "connector", "\n".join(lines), warning=warning)]
