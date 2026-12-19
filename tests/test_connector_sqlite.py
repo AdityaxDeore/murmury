@@ -56,6 +56,30 @@ def test_rows_above_the_limit_are_cut_with_a_warning(tmp_path):
     assert str(ROW_LIMIT) in source.warning
 
 
+def test_floats_keep_their_value_and_cells_stay_one_line(tmp_path):
+    path = tmp_path / "money.db"
+    connection = sqlite3.connect(path)
+    connection.execute("create table money (label text, amount real)")
+    connection.executemany(
+        "insert into money values (?, ?)",
+        [("rent | due\nsoon", 1200.5), ("fee", 1234567.89), ("zero", -0.0)],
+    )
+    connection.commit()
+    connection.close()
+    source = _fetch(path, "select label, amount from money order by amount")
+    assert source.text.splitlines() == [
+        "label | amount",
+        "zero | 0",
+        "rent / due soon | 1,200.5",
+        "fee | 1,234,567.89",
+    ]
+
+
+def test_multiple_statements_warn_instead_of_crashing(tmp_path):
+    source = _fetch(_db(tmp_path), "select 1; select 2")
+    assert source.text == "" and "query failed" in source.warning
+
+
 def test_bad_query_and_missing_file_warn_instead_of_crashing(tmp_path):
     bad = _fetch(_db(tmp_path), "select nope from prices")
     assert bad.text == "" and "query failed" in bad.warning
